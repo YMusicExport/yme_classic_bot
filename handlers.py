@@ -86,6 +86,10 @@ async def _settings_flow(bot, chat_id: int, *, call=None, export_kwargs: dict | 
 MAX_POLL_INTERVAL = 30
 
 
+class LoginCodeExpired(Exception):
+    """The device code ran out before the user confirmed it."""
+
+
 async def _device_login(on_code) -> str:
     """Device-code sign-in that waits out Yandex OAuth rate limits.
 
@@ -107,10 +111,13 @@ async def _device_login(on_code) -> str:
             if status and status.group(1) == "429":
                 interval = min(interval * 2, MAX_POLL_INTERVAL)
                 continue
+            # Yandex answers an expired (or unknown) code with a bare invalid_grant.
+            if "invalid_grant" in str(e):
+                raise LoginCodeExpired() from e
             raise
         if token is not None:
             return token.access_token
-    raise TimeoutError("код не подтвердили вовремя — запросите новый")
+    raise LoginCodeExpired()
 
 
 def print_error(e, chat_id=0):
@@ -509,11 +516,18 @@ def register_handlers(bot):
 
     @bot.message_handler(commands=['login'])
     async def login(message):
-        chat_id = message.chat.id
+        await _start_login(message.chat.id)
 
+    @bot.callback_query_handler(func=lambda c: c.data == "relogin")
+    async def relogin(call):
+        await bot.answer_callback_query(call.id)
+        await _start_login(call.message.chat.id)
+
+    async def _start_login(chat_id: int):
         await bot.send_message(chat_id,
             "🔐 <b>Авторизация в Яндекс Музыке</b>\n\n"
-            "Сейчас придёт ссылка и код — откройте ссылку, войдите в аккаунт и введите код.\n\n"
+            "Сейчас придёт ссылка и код — откройте ссылку, войдите в аккаунт и введите код. "
+            "Если на этом устройстве вы ещё не вошли в Яндекс, сначала войдите в аккаунт.\n\n"
             "⚠️ Яндекс покажет длинный список разрешений — это нормально. Бот авторизуется "
             "через официальное приложение Яндекс.Музыки, которое имеет широкий набор прав. "
             "Используется только чтение плейлистов. Исходный код этого бота в <a href=\"https://github.com/YMusicExport/yme_classic_bot\">GitHub-репозитории</a>.\n\n"
@@ -522,8 +536,16 @@ def register_handlers(bot):
             link_preview_options=types.LinkPreviewOptions(is_disabled=True)
         )
 
+        started = time.monotonic()
+
         async def on_code(code):
-            await bot.send_message(chat_id, f"🔗 Откройте {code.verification_url} и введите код <code>{code.user_code}</code>", parse_mode="HTML")
+            log.info(f"ym login start [{chat_id}]")
+            await bot.send_message(
+                chat_id,
+                f"🔗 Откройте {code.verification_url} и введите код <code>{code.user_code}</code>\n\n"
+                f"Код действует {code.expires_in // 60} минут.",
+                parse_mode="HTML",
+            )
 
         try:
             token = await _device_login(on_code)
@@ -533,9 +555,18 @@ def register_handlers(bot):
                 "Теперь все плейлисты будут экспортироваться напрямую через ваш аккаунт. Выход из аккаунта /logout",
                 parse_mode="HTML"
             )
-            log.info(f"ym login success [{chat_id}]")
+            log.info(f"ym login success [{chat_id}] in {time.monotonic() - started:.0f}s")
+        except LoginCodeExpired:
+            log.warning(f"ym login expired [{chat_id}] after {time.monotonic() - started:.0f}s")
+            markup = types.InlineKeyboardMarkup()
+            markup.add(types.InlineKeyboardButton("Получить новый код", callback_data="relogin"))
+            await bot.send_message(
+                chat_id,
+                "⏱ Код истёк — он действует 5 минут. Получите новый код и попробуйте ещё раз.",
+                reply_markup=markup,
+            )
         except Exception as e:
-            log.error(f"ym login error [{chat_id}]: {e}")
+            log.error(f"ym login error [{chat_id}] after {time.monotonic() - started:.0f}s: {e}")
             error_id = await db.save_error(chat_id, str(e))
             await bot.send_message(chat_id, f"❌ Ошибка авторизации. Код: <code>{error_id}</code>", parse_mode="HTML")
 
