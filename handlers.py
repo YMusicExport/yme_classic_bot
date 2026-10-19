@@ -607,7 +607,19 @@ def register_handlers(bot):
         is_url = RE_UUID_PLAYLIST.search(text) or RE_OLD_PLAYLIST_URL.match(text)
 
         if not is_url:
-            await _do_search(message.chat.id, text)
+            # Yandex errors here (451 for an unsupported account/region) must
+            # reach the user too, not just the log.
+            try:
+                await _do_search(message.chat.id, text)
+            except Exception as e:
+                print_error(e, message.chat.id)
+                error_id = await db.save_error(message.chat.id, str(e), f"search: {text[:200]}")
+                await bot.send_message(
+                    message.chat.id,
+                    _service_error_text(e) or f"⚠️ Не удалось выполнить поиск. Попробуйте ещё раз.\n\nКод ошибки: <code>{error_id}</code>",
+                    parse_mode="HTML",
+                    link_preview_options=types.LinkPreviewOptions(is_disabled=True),
+                )
             return
 
         await _reporting_export_errors(
