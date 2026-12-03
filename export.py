@@ -5,6 +5,7 @@ from datetime import datetime
 
 import aiofiles
 import requests
+from telebot import types
 from yandex_music import ClientAsync
 from yandex_music.exceptions import NotFoundError, UnauthorizedError, YandexMusicError
 
@@ -287,7 +288,10 @@ async def _finish_export(chat_id: int, bot, filename: str):
     else:
         await bot.send_message(
             chat_id,
-            "Вы также можете экспортировать все свои плейлисты и лайки разом на сайте YMusicExport.com!\n\n"
-            "Поддержать проект можно тут: https://yoomoney.ru/to/4100118478520818\n\n"
+            "Вы также можете экспортировать все свои плейлисты и лайки разом на сайте "
+            '<a href="https://ymusicexport.com/?utm_source=bot_export&amp;utm_medium=telegram&amp;utm_campaign=export_done">YMusicExport.com</a>!\n\n'
+            'Поддержать проект можно <a href="https://ymusicexport.com/donate?from=bot">тут</a>.\n\n'
             "Спасибо 💜",
+            parse_mode="HTML",
+            link_preview_options=types.LinkPreviewOptions(is_disabled=True),
         )
